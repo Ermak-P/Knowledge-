@@ -9,7 +9,9 @@ from knowledge.shared.util import canonical_json,digest,loads,require,fit_read_r
 from .discovery import source_ref,unchanged
 from .domain import integer,bounded_text
 from .indexes import insert_rows,placeholders
-from .semantic_storage import Encoder,read_graph
+from .semantic_storage import Encoder
+from . import semantic_catalog,semantic_edges
+from .semantic_catalog import candidates as read_candidates
 
 
 def build(config,snapshot):
@@ -51,23 +53,23 @@ def build(config,snapshot):
     return meta,nodes,edges,di
 
 
-def publish(c,pid,result,*,edge_store=None,graph_store=None):
+def publish(c,pid,result):
     meta,nodes,edges,di=result
     scope=digest([meta[k] for k in ('solution','configuration','target','evaluated')])
-    old=c.execute('SELECT source_identity,metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,scope).fetchone()
+    old=c.execute('SELECT source_identity FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,scope).fetchone()
     if old and old[0]==meta['identity'] and not meta['complete']:
-        previous,_=(read_graph(c,pid,scope,old[1],old[2]) if graph_store is None else graph_store.read_previous(c,pid,scope,old[1],old[2]))
+        previous,_=semantic_catalog.read_graph(c,pid,scope)
         if previous['complete']:return
     # Limit retained configurations; stale scopes are never returned.
     if not old:
         require(c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_graphs WHERE project_id=?',pid).fetchone()[0]<64,'semantic-scope-limit')
-    if edge_store is not None:edge_store.clear(c,pid,scope)
-    if graph_store is not None:graph_store.clear(c,pid,scope)
-    for table in ('semantic_di_links','semantic_di','semantic_edges','semantic_names','semantic_nodes','semantic_files','semantic_graphs'):
+    for table in ('semantic_di_links','semantic_di','semantic_edges','semantic_node_ids','semantic_names','semantic_nodes','semantic_files','semantic_graph_summary','semantic_graphs'):
         c.execute('DELETE FROM kn.'+table+' WHERE project_id=? AND scope=?',pid,scope)
     encoder=Encoder(meta['revision'])
     graph_raw=encoder.encode(meta,'graph');graph_digest=digest(meta)
-    c.execute('INSERT INTO kn.semantic_graphs(project_id,scope,source_identity,metadata,digest,solution_key) VALUES(?,?,?,?,?,?)',pid,scope,meta['identity'],graph_raw if graph_store is None else graph_store.catalog_metadata(graph_raw),graph_digest,digest(meta['solution']))
+    header,hh,summary,sh,manifest=semantic_catalog.parts(graph_raw,scope,graph_digest)
+    c.execute('INSERT INTO kn.semantic_graphs(project_id,scope,source_identity,metadata,digest,solution_key) VALUES(?,?,?,?,?,?)',pid,scope,meta['identity'],header,graph_digest,digest(meta['solution']))
+    c.execute('INSERT INTO kn.semantic_graph_summary(project_id,scope,header_digest,summary,summary_digest,manifest_digest) VALUES(?,?,?,?,?,?)',pid,scope,hh,summary,sh,manifest)
     insert_rows(c,'semantic_nodes',('project_id','scope','id','payload','digest'),((pid,scope,digest(n['id']),encoder.encode(n,'node'),digest(n)) for n in nodes))
     def names():
         for n in nodes:
@@ -77,34 +79,12 @@ def publish(c,pid,result,*,edge_store=None,graph_store=None):
                 keys.add(digest(['nunit-test']));keys.add(digest(n['test']['full_name']))
             yield from ((pid,scope,bytes.fromhex(k),digest(n['id'])) for k in keys)
     insert_rows(c,'semantic_names',('project_id','scope','term','id'),names())
-    if edge_store is None:
-        insert_rows(c,'semantic_edges',('project_id','scope','ordinal','source_id','target_id','payload','digest'),((pid,scope,i,digest(e['from']),digest(e['to']),encoder.encode(e,'edge'),digest(e)) for i,e in enumerate(edges)))
-    else:
-        # The experimental FK-backed store needs all referenced files first.
-        for e in edges:encoder.proof(e['evidence'])
+    # Register referenced proof files before inserting FK-backed edges.
+    for e in edges:encoder.proof(e['evidence'])
     insert_rows(c,'semantic_di',('project_id','scope','id','payload'),((pid,scope,digest(r),encoder.encode(r,'di')) for r in di))
     insert_rows(c,'semantic_di_links',('project_id','scope','node','id'),((pid,scope,digest(node),digest(r)) for r in di for node in {r['caller'],r['service'],r['implementation']} if node))
     encoder.publish_files(c,pid,scope)
-    if edge_store is not None:edge_store.publish(c,pid,scope,nodes,edges,encoder)
-    if graph_store is not None:graph_store.publish(c,pid,scope,graph_raw,graph_digest)
-
-
-def candidates(c,pid,source,target,configuration,solution):
-    sql='SELECT scope,metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND source_identity=? AND target_framework=? AND build_configuration=?'
-    args=[pid,source['identity'],target,configuration]
-    if solution:
-        sql+=' AND solution_key=?'
-        args.append(digest(solution))
-    return c.execute(sql,*args).fetchall()
-
-
-def read_candidates(c,pid,source,target,configuration,solution,graph_store,*,header_only):
-    if graph_store is not None:
-        yield from graph_store.candidates(c,pid,source,target,configuration,solution,header_only=header_only)
-    else:
-        for sid,raw,hashed in candidates(c,pid,source,target,configuration,solution):
-            meta,reader=read_graph(c,pid,sid,raw,hashed)
-            yield sid,meta,reader
+    semantic_edges.publish(c,pid,scope,nodes,edges,encoder)
 
 
 def ambiguous(result,solutions,max_bytes):
@@ -117,7 +97,7 @@ def ambiguous(result,solutions,max_bytes):
     return fit_read_response(result,max_bytes)
 
 
-def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
+def query(c,pid,source,action,request):
     max_items=integer(request.get('max_items',20),1,100);max_bytes=integer(request.get('max_bytes',16000),1024,65536)
     depth=integer(request.get('depth',2),0,4 if action=='impact' else 2)
     direction=request.get('direction','incoming' if action=='impact' else 'both');require(direction in ('both','incoming','outgoing'),'invalid-semantic-direction')
@@ -126,7 +106,7 @@ def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
     def unavailable(reason):return {'ok':True,'result':reason,'partial':True,'symbols':[],'relationships':[],'di':[],'absence_not_proven':True}
     if source.get('state')!='captured':return unavailable('semantic-primary-refresh-required')
     graphs=[]
-    for sid,m,reader in read_candidates(c,pid,source,target,configuration,solution,graph_store,header_only=True):
+    for sid,m,reader in read_candidates(c,pid,source,target,configuration,solution,header_only=True):
         if m['target']==target and m['configuration']==configuration and (not solution or m['solution']==solution):graphs.append((sid,m,reader))
     if not graphs:return unavailable('semantic-index-stale-or-scope-unavailable')
     if len({m['solution'] for _,m,_ in graphs})>1:return ambiguous(unavailable('semantic-solution-ambiguous'),{m['solution'] for _,m,_ in graphs},max_bytes)
@@ -192,15 +172,9 @@ def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
             if level<depth:expandable.append(i)
         if not expandable:continue
         grouped=defaultdict(list)
-        for column,other in (('source_id','target_id'),('target_id','source_id')):
-            if column=='source_id' and direction=='incoming' or column=='target_id' and direction=='outgoing':continue
-            # OUTER APPLY is unnecessary: nodes without edges have no results.
-            # OPENJSON supplies the ordered bounded frontier; TOP uses each
-            # directional edge index rather than ranking the entire graph.
-            sql=("SELECT f.value,e.ordinal,e."+other+",e.payload,e.digest FROM OPENJSON(?) f CROSS APPLY "
-                 "(SELECT TOP (101) ordinal,"+other+",payload,digest FROM kn.semantic_edges WHERE project_id=? AND scope=? AND "+column+"=CONVERT(char(64),f.value) ORDER BY ordinal) e ORDER BY CONVERT(int,f.[key]),e.ordinal")
-            material=(c.execute(sql,canonical_json(expandable),pid,scope).fetchall()
-                      if edge_store is None else edge_store.frontier(c,pid,scope,expandable,column,other))
+        for traversal in ('outgoing','incoming'):
+            if direction!='both' and direction!=traversal:continue
+            material=semantic_edges.frontier(c,pid,scope,expandable,traversal)
             by_node=defaultdict(list)
             for i,ordinal,j,raw,hashed in material:by_node[i].append((ordinal,j,raw,hashed))
             for i in expandable:
@@ -209,8 +183,7 @@ def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
                 rows=rows[:100]
                 grouped[i].extend(rows)
         unique={ordinal:(raw,hashed) for rows in grouped.values() for ordinal,_,raw,hashed in rows}
-        decoded=(reader.decode_many(unique.values(),'edge') if edge_store is None
-                 else edge_store.decode(reader,unique.values()))
+        decoded=semantic_edges.decode(reader,unique.values())
         edge_by_id=dict(zip(unique,decoded))
         for i in expandable:
             for ordinal,j,_,_ in grouped[i]:
@@ -235,7 +208,7 @@ def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
     return fit_read_response(output,max_bytes)
 
 
-def architecture(c,pid,source,request,*,graph_store=None):
+def architecture(c,pid,source,request):
     require(request.get('scope','primary')=='primary','unsupported-semantic-scope')
     query=request.get('query','');require(isinstance(query,str) and len(query)<=1024,'invalid-architecture-query')
     limit=integer(request.get('max_items',30),1,100);budget=integer(request.get('max_bytes',24000),1024,65536)
@@ -243,7 +216,7 @@ def architecture(c,pid,source,request,*,graph_store=None):
     result={'ok':True,'result':'semantic-index-stale-or-scope-unavailable','partial':True,'components':[],'relationships':[],'absence_not_proven':True}
     if source.get('state')!='captured':return result
     graphs=[]
-    for _,m,_ in read_candidates(c,pid,source,target,config,solution,graph_store,header_only=False):
+    for _,m,_ in read_candidates(c,pid,source,target,config,solution,header_only=False):
         if m['target']==target and m['configuration']==config and (not solution or m['solution']==solution):graphs.append(m)
     if not graphs:return result
     if len({m['solution'] for m in graphs})>1:return ambiguous(result,{m['solution'] for m in graphs},budget)

@@ -122,6 +122,7 @@ class BootstrapSql(unittest.TestCase):
             self.assertTrue(background.run_once(db,configs))
             ready=poll(semantic)
             self.assertEqual(ready['state'],'ready',ready)
+            self.assertEqual(ready['schema'],9)
             self.assertGreater(ready['files'],0);self.assertGreater(ready['observations'],0)
             self.assertGreater(ready['semantic']['symbols'],0);self.assertGreater(ready['semantic']['relationships'],0)
             self.assertTrue(db.execute(MEMBER_TOKEN,'test','source_context',{'task':'Consumer'})['observations'])
@@ -134,7 +135,7 @@ class BootstrapSql(unittest.TestCase):
             def counts():
                 with db.transaction() as c:
                     return [c.execute('SELECT COUNT_BIG(*) FROM kn.'+table).fetchone()[0] for table in
-                            ('projects','memberships','tokens','jobs','source_files','source_observations','semantic_nodes','semantic_edges')]
+                            ('projects','memberships','tokens','jobs','source_files','source_observations','semantic_nodes','semantic_edges','semantic_node_ids','semantic_graph_summary','review_details')]
             before=counts()
             self.assertEqual(call(),ready)
             self.assertEqual(call(request={'member_token':MEMBER_TOKEN},token=INIT_TOKEN),ready)
@@ -188,13 +189,13 @@ class BootstrapSql(unittest.TestCase):
             db.revoke(MEMBER_TOKEN)
             with self.assertRaisesRegex(KnowledgeError,'bootstrap-member-token-inactive'):
                 call(request={'member_token':MEMBER_TOKEN},token=INIT_TOKEN)
-            with db.transaction() as c:c.execute('UPDATE kn.schema_version SET version=7')
+            with db.transaction() as c:c.execute('UPDATE kn.schema_version SET version=8')
             with self.assertRaisesRegex(KnowledgeError,'unsupported-server-schema'):
                 start(0)
             with self.assertRaisesRegex(KnowledgeError,'unsupported-server-schema'):
                 SqlServer(dsn).execute(MEMBER_TOKEN,'test','status',{})
             with db.transaction() as c:
-                self.assertEqual(c.execute('SELECT version FROM kn.schema_version').fetchone()[0],7)
+                self.assertEqual(c.execute('SELECT version FROM kn.schema_version').fetchone()[0],8)
                 self.assertEqual(c.execute('SELECT COUNT(*) FROM kn.projects').fetchone()[0],2)
 
 

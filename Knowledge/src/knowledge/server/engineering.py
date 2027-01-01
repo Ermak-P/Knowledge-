@@ -123,10 +123,10 @@ def _resolve(db,c,pid,endpoint,source,*,depth=0):
         if entry and source.get('revision')==endpoint['revision'] and entry.get('hash')==endpoint['content_hash']:state='hash-matched-only'
     elif kind in ('symbol','test'):
         if source.get('revision')==endpoint['revision']:
-            from .semantic_storage import read_graph
-            rows=c.execute('SELECT n.scope,n.payload,n.digest,g.metadata,g.digest FROM kn.semantic_nodes n JOIN kn.semantic_graphs g ON g.project_id=n.project_id AND g.scope=n.scope WHERE n.project_id=? AND n.id=? AND g.source_identity=?',pid,digest(endpoint['id']),source['identity']).fetchall()
-            for scope,raw,hashed,meta,mhash in rows:
-                m,reader=read_graph(c,pid,scope,meta,mhash);node=reader.decode(raw,hashed,'node')
+            from .semantic_catalog import read_graph
+            rows=c.execute('SELECT n.scope,n.payload,n.digest FROM kn.semantic_nodes n JOIN kn.semantic_graphs g ON g.project_id=n.project_id AND g.scope=n.scope WHERE n.project_id=? AND n.id=? AND g.source_identity=?',pid,digest(endpoint['id']),source['identity']).fetchall()
+            for scope,raw,hashed in rows:
+                m,reader=read_graph(c,pid,scope);node=reader.decode(raw,hashed,'node')
                 if node['id']==endpoint['id'] and all(m[k]==endpoint[k] for k in ('solution','configuration','target')) and (kind!='test' or (node.get('test') or {}).get('is_test')):state='current';detail={'authority':m['authority']};break
     elif kind=='decision' and depth<4:
         row=c.execute("SELECT payload,digest,origin FROM kn.engineering_current_data WHERE project_id=? AND kind='decision' AND id=?",pid,endpoint['id']).fetchone()

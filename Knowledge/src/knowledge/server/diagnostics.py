@@ -2,15 +2,15 @@
 from datetime import datetime, timezone
 
 
-# Only known schema-v8 columns. Explicit allowlist prevents accidental
+# Only known schema-v9 columns. Explicit allowlist prevents accidental
 # inspection of secrets, document bodies or arbitrary SQL identifiers.
 JSON_COLUMNS={
-    'revisions':('payload','review_metadata'),
+    'revisions':('payload',), 'review_details':('source',),
     'proposals':('payload',), 'jobs':('payload','result'),
     'source_snapshots':('metadata',), 'review_batches':('payload',),
     'document_scopes':('payload',), 'documents':('metadata',),
     'semantic_graphs':('metadata',), 'semantic_nodes':('payload',),
-    'semantic_edges':('payload',), 'semantic_di':('payload',),
+    'semantic_graph_summary':('summary',), 'semantic_di':('payload',),
     'source_checkpoints':('payload',), 'engineering_history':('payload',),
     'job_receipts':('result',), 'source_files':('payload',),
     'document_versions':('metadata',), 'document_review_receipts':('result',),

@@ -109,7 +109,8 @@ def advance(db,token,project,configs,previous=None):
             target=settings.get('target','net10.0');configuration=settings.get('configuration','Debug')
             solution=settings.get('solution');evaluated=settings.get('evaluated',False)
             matches=[]
-            for scope,meta,_ in db.semantic_candidates(c,pid,snapshot,target,configuration,solution):
+            from .semantic_catalog import candidates
+            for scope,meta,_ in candidates(c,pid,snapshot,target,configuration,solution,header_only=False):
                 # The public metadata is integrity checked before ready.
                 if meta['evaluated']==evaluated:matches.append((scope,meta))
             require(len(matches)<=1,'initialization-semantic-solution-ambiguous')
@@ -129,7 +130,7 @@ def advance(db,token,project,configs,previous=None):
                 return _job(db,c,pid,actor,'semantic')
             scope,meta=matches[0]
             symbols=c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_nodes WHERE project_id=? AND scope=?',pid,scope).fetchone()[0]
-            relationships=db.semantic_edge_count(c,pid,scope)
+            relationships=c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_edges WHERE project_id=? AND scope=?',pid,scope).fetchone()[0]
             require(symbols>0,'initialization-semantic-empty')
             semantic={'state':'indexed','complete':meta['complete'],'gaps':meta['gap_count'],
                       'symbols':symbols,'relationships':relationships,'solution':meta['solution'],

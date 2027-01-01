@@ -81,6 +81,31 @@ def get(c,pid,identifier):
     return row,batch
 
 
+def wire_batches(rows,max_bytes=4*1024*1024):
+    """Bound the transient UTF-16 SQL parameter; stored columns remain typed."""
+    parts=[];size=4
+    for row in rows:
+        encoded=canonical_json(row)
+        weight=len(encoded.encode('utf-16-le'))+(2 if parts else 0)
+        if parts and size+weight>max_bytes:
+            yield '['+','.join(parts)+']';parts=[];size=4
+            weight=len(encoded.encode('utf-16-le'))
+        parts.append(encoded);size+=weight
+    if parts:yield '['+','.join(parts)+']'
+
+
+def insert_history(c,pid,actor,identifier,batch,history):
+    if not history:return
+    key=c.execute('INSERT INTO kn.review_details(project_id,review_id,reason,source) OUTPUT INSERTED.review_key VALUES(?,?,?,?)',
+                  pid,identifier,batch['reason'],canonical_json(batch['source'])).fetchone()[0]
+    # OPENJSON is transport for bulk inserts, not persistent review metadata.
+    sql="""INSERT INTO kn.revisions(project_id,id,revision,payload,digest,actor,review_key,lifecycle,successor)
+        SELECT ?,id,revision,payload,digest,?,?,lifecycle,successor FROM OPENJSON(?)
+        WITH (id nvarchar(300) '$[0]',revision bigint '$[1]',payload nvarchar(max) '$[2]',
+              digest char(64) '$[3]',lifecycle varchar(16) '$[4]',successor nvarchar(300) '$[5]');"""
+    for wire in wire_batches(history):c.execute(sql,pid,actor,key,wire)
+
+
 def apply(c,pid,actor,generation,identifier,batch,changes):
     new=[];history=[];edges=[];updates=[]
     for i,kind,record,state,successor,revision in changes:
@@ -89,12 +114,11 @@ def apply(c,pid,actor,generation,identifier,batch,changes):
             new.append((pid,i,kind,record['type'],record.get('status'),state,successor,revision))
         else:
             updates.append((record['type'],record.get('status'),state,successor,revision,pid,i))
-        envelope=dict(lifecycle=state,successor=successor,review_id=identifier,reason=batch['reason'],source=batch['source'])
-        history.append((pid,i,revision,payload,hashed,actor,canonical_json(envelope)))
+        history.append((i,revision,payload,hashed,state,successor))
         c.execute('DELETE FROM kn.record_links WHERE project_id=? AND source_id=?',pid,i)
         edges.extend((pid,i,target,relation) for target,relation in links(kind,record))
         if successor:edges.append((pid,i,successor,'successor'))
-    insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor','review_metadata'),history)
+    insert_history(c,pid,actor,identifier,batch,history)
     insert_rows(c,'records',('project_id','id','kind','type','status','lifecycle','successor','revision'),new)
     for args in updates:c.execute('UPDATE kn.records SET type=?,status=?,lifecycle=?,successor=?,revision=? WHERE project_id=? AND id=?',*args)
     insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),edges)

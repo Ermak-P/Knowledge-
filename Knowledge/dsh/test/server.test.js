@@ -144,10 +144,10 @@ test('/knowledge-init provisions once, waits for source and Roslyn, then reports
       res.statusCode=400;res.end('{"ok":false,"error":"knowledge-schema-not-initialized"}');return;
     }
     let result;
-    if(ready)result={ok:true,schema:8,state:'ready',files:12};
+    if(ready)result={ok:true,schema:9,state:'ready',files:12};
     else if(body.action==='initialize'){enrolled=true;result={ok:true,state:'pending',stage:'source',job:source};}
     else if(body.request.job===source)result={ok:true,state:'running',stage:'semantic',job:semantic};
-    else{ready=true;result={ok:true,schema:8,state:'ready',files:12};}
+    else{ready=true;result={ok:true,schema:9,state:'ready',files:12};}
     res.end(JSON.stringify(result));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));

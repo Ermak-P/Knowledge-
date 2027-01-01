@@ -16,10 +16,29 @@ CREATE TABLE kn.organization_admins(organization_id int NOT NULL REFERENCES kn.o
 CREATE TABLE kn.memberships(project_id int NOT NULL REFERENCES kn.projects(id), principal_id int NOT NULL REFERENCES kn.principals(id),
  role varchar(16) NOT NULL CHECK(role IN ('reader','contributor','reviewer','admin')), PRIMARY KEY(project_id,principal_id));
 
+CREATE TABLE kn.review_batches(
+ project_id int NOT NULL REFERENCES kn.projects(id), id char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+ author int NOT NULL REFERENCES kn.principals(id), expected_generation bigint NOT NULL,
+ state varchar(16) NOT NULL CHECK(state IN ('pending','approved','rejected')),
+ payload nvarchar(max) NULL CHECK(payload IS NULL OR ISJSON(payload)=1), archive_payload varbinary(max) NULL, reviewer int NULL REFERENCES kn.principals(id),
+ PRIMARY KEY(project_id,id),
+ CHECK((state='pending' AND payload IS NOT NULL AND archive_payload IS NULL) OR (state IN ('approved','rejected') AND payload IS NULL AND archive_payload IS NOT NULL)));
+
+CREATE TABLE kn.review_details(
+ project_id int NOT NULL, review_key int IDENTITY(1,1) NOT NULL,
+ review_id char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+ reason nvarchar(max) NOT NULL, source nvarchar(max) NOT NULL CHECK(ISJSON(source)=1 OR source=N'null'),
+ PRIMARY KEY(project_id,review_key), UNIQUE(project_id,review_id),
+ FOREIGN KEY(project_id,review_id) REFERENCES kn.review_batches(project_id,id));
+
 CREATE TABLE kn.revisions(project_id int NOT NULL REFERENCES kn.projects(id), id nvarchar(300) COLLATE Latin1_General_100_BIN2 NOT NULL,
  revision bigint NOT NULL, payload nvarchar(max) NOT NULL CHECK(ISJSON(payload)=1), digest char(64) NOT NULL,
- actor int NULL REFERENCES kn.principals(id), review_metadata nvarchar(max) NULL CHECK(review_metadata IS NULL OR ISJSON(review_metadata)=1), created_at datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
- PRIMARY KEY(project_id,id,revision));
+ actor int NULL REFERENCES kn.principals(id), created_at datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
+ review_key int NULL, lifecycle varchar(16) NULL, successor nvarchar(300) COLLATE Latin1_General_100_BIN2 NULL,
+ PRIMARY KEY(project_id,id,revision), FOREIGN KEY(project_id,review_key) REFERENCES kn.review_details(project_id,review_key),
+ CHECK((review_key IS NULL AND lifecycle IS NULL AND successor IS NULL) OR
+       (review_key IS NOT NULL AND lifecycle IS NOT NULL AND lifecycle IN ('active','retired','superseded') AND
+        ((lifecycle='superseded' AND successor IS NOT NULL) OR (lifecycle<>'superseded' AND successor IS NULL)))));
 
 CREATE TABLE kn.proposals(project_id int NOT NULL REFERENCES kn.projects(id), id char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
  author int NOT NULL REFERENCES kn.principals(id), expected_generation bigint NOT NULL,
@@ -49,14 +68,6 @@ CREATE TABLE kn.source_snapshots(project_id int PRIMARY KEY REFERENCES kn.projec
  revision char(64) NOT NULL, [identity] char(64) NOT NULL, metadata nvarchar(max) NOT NULL CHECK(ISJSON(metadata)=1),
  captured_at datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
 
-CREATE TABLE kn.review_batches(
- project_id int NOT NULL REFERENCES kn.projects(id), id char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
- author int NOT NULL REFERENCES kn.principals(id), expected_generation bigint NOT NULL,
- state varchar(16) NOT NULL CHECK(state IN ('pending','approved','rejected')),
- payload nvarchar(max) NULL CHECK(payload IS NULL OR ISJSON(payload)=1), archive_payload varbinary(max) NULL, reviewer int NULL REFERENCES kn.principals(id),
- PRIMARY KEY(project_id,id),
- CHECK((state='pending' AND payload IS NOT NULL AND archive_payload IS NULL) OR (state IN ('approved','rejected') AND payload IS NULL AND archive_payload IS NOT NULL)));
-
 CREATE TABLE kn.document_scopes(project_id int PRIMARY KEY REFERENCES kn.projects(id),payload nvarchar(max) NOT NULL CHECK(ISJSON(payload)=1));
 
 CREATE TABLE kn.documents(project_id int NOT NULL REFERENCES kn.projects(id), id char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
@@ -73,6 +84,18 @@ CREATE TABLE kn.semantic_graphs(project_id int NOT NULL REFERENCES kn.projects(i
  build_configuration AS (CONVERT(nvarchar(128),JSON_VALUE(metadata,'$.configuration')) COLLATE Latin1_General_100_BIN2) PERSISTED,
  PRIMARY KEY(project_id,scope));
 
+CREATE TABLE kn.semantic_graph_summary(
+ project_id int NOT NULL, scope char(64) NOT NULL,
+ header_digest char(64) NOT NULL, summary nvarchar(max) NOT NULL CHECK(ISJSON(summary)=1),
+ summary_digest char(64) NOT NULL, manifest_digest char(64) NOT NULL,
+ PRIMARY KEY(project_id,scope), FOREIGN KEY(project_id,scope) REFERENCES kn.semantic_graphs(project_id,scope));
+
+CREATE TABLE kn.semantic_files(
+ project_id int NOT NULL, scope char(64) NOT NULL, file_id int NOT NULL,
+ path nvarchar(max) NOT NULL, blob varchar(64) NOT NULL, content_hash char(71) NOT NULL,
+ PRIMARY KEY(project_id,scope,file_id),
+ FOREIGN KEY(project_id,scope) REFERENCES kn.semantic_graphs(project_id,scope));
+
 CREATE TABLE kn.semantic_nodes(project_id int NOT NULL, scope char(64) NOT NULL, id char(64) NOT NULL,
  payload nvarchar(max) NOT NULL CHECK(ISJSON(payload)=1),digest char(64) NOT NULL, PRIMARY KEY(project_id,scope,id),
  FOREIGN KEY(project_id,scope) REFERENCES kn.semantic_graphs(project_id,scope));
@@ -80,9 +103,20 @@ CREATE TABLE kn.semantic_nodes(project_id int NOT NULL, scope char(64) NOT NULL,
 CREATE TABLE kn.semantic_names(project_id int NOT NULL, scope char(64) NOT NULL, term binary(32) NOT NULL, id char(64) NOT NULL,
  PRIMARY KEY(project_id,scope,term,id), FOREIGN KEY(project_id,scope,id) REFERENCES kn.semantic_nodes(project_id,scope,id));
 
-CREATE TABLE kn.semantic_edges(project_id int NOT NULL, scope char(64) NOT NULL, ordinal bigint NOT NULL, source_id char(64) NOT NULL,target_id char(64) NOT NULL,
- payload nvarchar(max) NOT NULL CHECK(ISJSON(payload)=1),digest char(64) NOT NULL, PRIMARY KEY(project_id,scope,ordinal),
- FOREIGN KEY(project_id,scope,source_id) REFERENCES kn.semantic_nodes(project_id,scope,id), FOREIGN KEY(project_id,scope,target_id) REFERENCES kn.semantic_nodes(project_id,scope,id));
+CREATE TABLE kn.semantic_node_ids(
+ project_id int NOT NULL, scope char(64) NOT NULL, node_key int NOT NULL CHECK(node_key>0),
+ node_hash char(64) NOT NULL, public_id varchar(68) COLLATE Latin1_General_100_BIN2 NOT NULL,
+ PRIMARY KEY(project_id,scope,node_key), UNIQUE(project_id,scope,node_hash),
+ FOREIGN KEY(project_id,scope,node_hash) REFERENCES kn.semantic_nodes(project_id,scope,id));
+
+CREATE TABLE kn.semantic_edges(
+ project_id int NOT NULL, scope char(64) NOT NULL, ordinal bigint NOT NULL CHECK(ordinal>=0),
+ source_key int NOT NULL, target_key int NOT NULL, kind tinyint NOT NULL CHECK(kind BETWEEN 0 AND 8),
+ file_id int NOT NULL, line int NOT NULL CHECK(line>0), [column] int NOT NULL CHECK([column]>0),
+ digest binary(32) NOT NULL, PRIMARY KEY(project_id,scope,ordinal),
+ FOREIGN KEY(project_id,scope,source_key) REFERENCES kn.semantic_node_ids(project_id,scope,node_key),
+ FOREIGN KEY(project_id,scope,target_key) REFERENCES kn.semantic_node_ids(project_id,scope,node_key),
+ FOREIGN KEY(project_id,scope,file_id) REFERENCES kn.semantic_files(project_id,scope,file_id));
 
 CREATE TABLE kn.semantic_di(project_id int NOT NULL, scope char(64) NOT NULL, id char(64) NOT NULL,
  payload nvarchar(max) NOT NULL CHECK(ISJSON(payload)=1), PRIMARY KEY(project_id,scope,id),
@@ -117,12 +151,6 @@ CREATE TABLE kn.document_bodies(
  content_hash char(71) NOT NULL,
  content nvarchar(max) NOT NULL, utf16_hash binary(32) NOT NULL, char_count int NOT NULL,
  PRIMARY KEY(project_id,content_hash));
-
-CREATE TABLE kn.semantic_files(
- project_id int NOT NULL, scope char(64) NOT NULL, file_id int NOT NULL,
- path nvarchar(max) NOT NULL, blob varchar(64) NOT NULL, content_hash char(71) NOT NULL,
- PRIMARY KEY(project_id,scope,file_id),
- FOREIGN KEY(project_id,scope) REFERENCES kn.semantic_graphs(project_id,scope));
 
 CREATE TABLE kn.source_partitions(project_id int NOT NULL REFERENCES kn.projects(id),partition_key binary(32) NOT NULL,
  path nvarchar(max) NOT NULL, PRIMARY KEY(project_id,partition_key));
@@ -231,9 +259,9 @@ CREATE INDEX IX_review_batches_state ON kn.review_batches(project_id,state,id);
 
 CREATE INDEX IX_document_terms_id ON kn.document_terms(project_id,id);
 
-CREATE INDEX IX_semantic_from ON kn.semantic_edges(project_id,scope,source_id,ordinal);
+CREATE INDEX IX_semantic_from ON kn.semantic_edges(project_id,scope,source_key,ordinal) INCLUDE(target_key,kind,file_id,line,[column],digest);
 
-CREATE INDEX IX_semantic_to ON kn.semantic_edges(project_id,scope,target_id,ordinal);
+CREATE INDEX IX_semantic_to ON kn.semantic_edges(project_id,scope,target_key,ordinal) INCLUDE(source_key,kind,file_id,line,[column],digest);
 
 CREATE INDEX IX_evidence_paths ON kn.evidence_paths(project_id,path_digest,id);
 
@@ -257,4 +285,4 @@ EXEC(N'CREATE VIEW kn.document_data AS SELECT d.*,v.content_hash FROM kn.documen
 
 EXEC(N'CREATE VIEW kn.engineering_current_data AS SELECT r.project_id,r.kind,r.id,r.revision,r.status,h.origin,h.payload,h.digest,h.payload_digest,h.wire_bytes FROM kn.engineering_current r JOIN kn.engineering_history h ON h.project_id=r.project_id AND h.kind=r.kind AND h.id=r.id AND h.revision=r.revision');
 
-INSERT INTO kn.schema_version VALUES(8);
+INSERT INTO kn.schema_version VALUES(9);

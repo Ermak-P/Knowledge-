@@ -7,28 +7,13 @@ from importlib.resources import files
 from knowledge.shared.util import canonical_json, digest, loads, KnowledgeError
 from knowledge.server import documents, engineering, semantic
 from knowledge.server.mssql import SqlServer
-from knowledge.server.semantic_storage import Encoder, Reader, read_graph
+from knowledge.server.semantic_storage import Encoder, Reader
+from knowledge.server.semantic_catalog import read_graph
+from knowledge.server import semantic_edges
 from server_document_fixture import document
 
 
-def graph():
-    proof={'path':'Core/Service.cs','blob':'a'*40,'content_hash':'sha256:'+'b'*64,
-           'revision':'c'*40,'line':1,'column':2}
-    meta={'solution':'Pilot.slnx','configuration':'Debug','target':'net10.0',
-          'evaluated':False,'complete':True,'identity':'d'*64,'revision':proof['revision'],
-          'authority':'offline-roslyn-pilot','compiler':'test','gap_count':0,'gaps':[],
-          'unindexed_calls':0,'projects':[],
-          'components':[{'project':'Core','symbol_counts':{'method':2},'evidence':[proof]}],
-          'connections':[{'from':'Core','to':'Other','kind':'calls','count':1,'evidence':proof}]}
-    nodes=[{'id':i,'documentation_id':i,'name':i,'signature':i,'evidence':[proof,{**proof,'line':3}]}
-           for i in ('A','B')]
-    edges=[{'from':'A','to':'B','kind':'calls','evidence':proof}]
-    di=[{'caller':'A','service':'B','implementation':'A','evidence':proof}]
-    return meta,nodes,edges,di
-
-
-def scope(meta):
-    return digest([meta[k] for k in ('solution','configuration','target','evaluated')])
+from server_graph_fixture import graph,scope
 
 
 class ProofContract(unittest.TestCase):
@@ -109,11 +94,11 @@ class NormalizedSql(unittest.TestCase):
             engineering.persist(c,self.pid,row,'native')
             engineering.persist(c,self.pid,new,'native')
             self.assertEqual(c.execute('SELECT COUNT(*) FROM kn.semantic_files WHERE project_id=?',self.pid).fetchone()[0],1)
-            raw,hashed=c.execute('SELECT metadata,digest FROM kn.semantic_graphs WHERE project_id=?',self.pid).fetchone()
-            restored,reader=read_graph(c,self.pid,s,raw,hashed)
+            restored,reader=read_graph(c,self.pid,s)
             self.assertEqual(restored,meta)
             self.assertEqual(reader.decode(*c.execute('SELECT payload,digest FROM kn.semantic_nodes WHERE project_id=? AND id=?',self.pid,digest('A')).fetchone(),'node'),nodes[0])
-            self.assertEqual(reader.decode(*c.execute('SELECT payload,digest FROM kn.semantic_edges WHERE project_id=?',self.pid).fetchone(),'edge'),edges[0])
+            rows=semantic_edges.frontier(c,self.pid,s,[digest('A')],'outgoing')
+            self.assertEqual(semantic_edges.decode(reader,[(r[3],r[4]) for r in rows]),edges)
             self.assertEqual(reader.decode(*c.execute('SELECT payload,id FROM kn.semantic_di WHERE project_id=?',self.pid).fetchone(),'di'),di[0])
             result=semantic.query(c,self.pid,{'state':'captured','identity':meta['identity']},'symbols',{'query':'A'})
             self.assertEqual(result['di'],di);self.assertEqual(result['relationships'],edges)

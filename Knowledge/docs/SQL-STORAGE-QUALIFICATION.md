@@ -1,5 +1,9 @@
 # SQL storage qualification, J05–J09
 
+> Historical v8 experiments. The lab adapters and prototype scripts described below
+> were retired when the production v9 layout was installed. For current setup
+> and benchmarks, see the project README. J29 and J30 are intentionally skipped.
+
 ## Release contract
 
 SQL Server 2022, ODBC Driver 18, compatibility level >= 130, schema version **8**.

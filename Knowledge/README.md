@@ -5,12 +5,11 @@ project / organization rules, Git source observations, Roslyn symbols and
 relationships, Confluence documents, architecture decisions, traceability,
 runtime observations and NUnit execution reports in SQL Server.
 
-The current target is **fresh schema v8**. SQLite and earlier SQL schema
+The current target is **fresh schema v9**. SQLite and earlier SQL schema
 versions are not supported by this release. The server package contains only
 the active SQL runtime and independent validation/source analysis. Historical
-local-source files and docs are not active runtime contracts. A standalone
-one-time data transfer from the old working installation will be designed
-separately after the target storage model is finalized.
+local-source files and docs are not active runtime contracts. No migration from v8 is provided; install into an empty database. Existing
+SQLite stores are not opened or modified.
 
 ## Initial setup (empty database)
 
@@ -99,7 +98,7 @@ Query Store/DMV visibility depends on the monitoring account permissions.
 
 ### SQL storage and indexing diagnostics (J01–J04)
 
-See [J05–J09 isolated storage qualification](docs/SQL-STORAGE-QUALIFICATION.md) for experiments and the schema release gate.
+See [historical storage qualification](docs/SQL-STORAGE-QUALIFICATION.md) for the experiments leading to v9.
 
 - `knowledge-server diagnostics` includes per-index allocated/used pages,
   IO, blocking, Query Store CPU/read statistics, transaction log, version store
@@ -126,7 +125,23 @@ See [J05–J09 isolated storage qualification](docs/SQL-STORAGE-QUALIFICATION.md
   excludes result iteration; it is not SQL CPU time. No production data is
   needed. Capture real IPM/UMUH baselines separately with a test copy.
 
-These changes use the existing v8 schema and public knowledge contracts.
+### v9 storage layout
+
+- `semantic_edges` stores typed scope-local integer endpoints, stable edge
+  kinds, normalized file proofs and binary public digests. Both directional
+  indexes cover the bounded traversal; public symbol IDs are restored through
+  `semantic_node_ids`.
+- `semantic_graphs` stores the compact graph header; architecture summary
+  lives once in `semantic_graph_summary`. The manifest binds both parts and
+  the full public digest. Architecture reads and traceability verify the
+  reconstructed full graph.
+- `review_details` stores reason and optional source once per approved batch.
+  Revisions reference the shared row via a scoped integer key and retain
+  typed lifecycle and successor. Ordinary revisions have no review key.
+  JSON remains for canonical domain payloads and bounded bulk transport.
+- Public API responses, history pagination and authorization are unchanged.
+  Fresh initialization is the only supported installation path. Existing
+  schema versions are refused, not upgraded.
 
 ## Verification
 
@@ -135,6 +150,10 @@ These changes use the existing v8 schema and public knowledge contracts.
 - Real MSSQL integration: disposable database via `KNOWLEDGE_TEST_MSSQL`,
   independent empty bootstrap via `KNOWLEDGE_TEST_MSSQL_INIT`,
   million-record benchmark via `KNOWLEDGE_TEST_MSSQL_SCALE`.
+- v9 targeted synthetic parity/concurrency benchmark: `python tests/benchmark_mssql_v9.py`
+  with `KNOWLEDGE_TEST_MSSQL_V9` pointing to an empty disposable database.
+  Optional historical comparison uses a distinct disposable reference DB and
+  `--reference-src` to an independent historical Git checkout. It is not a migration tool.
 - CI builds the external Roslyn analyzer and exercises native semantic
   indexing. Never target a real project database from these tests.
 

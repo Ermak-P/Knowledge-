@@ -58,7 +58,7 @@ class SqlServer:
             db.execute('ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON')
         finally:db.close()
 
-    SCHEMA_VERSION = 8
+    SCHEMA_VERSION = 9
 
     @staticmethod
     def _check_json_support(c):
@@ -263,23 +263,6 @@ class SqlServer:
             verified.update(i for i, in rows)
         return verified
 
-    def semantic_candidates(self,c,pid,source,target,configuration,solution):
-        from .semantic import read_candidates
-        return read_candidates(c,pid,source,target,configuration,solution,None,header_only=False)
-
-    def semantic_edge_count(self,c,pid,scope):
-        return c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_edges WHERE project_id=? AND scope=?',pid,scope).fetchone()[0]
-
-    def publish_semantic(self,c,pid,result):
-        from .semantic import publish
-        publish(c,pid,result)
-
-    def semantic_read(self,c,pid,action,request):
-        from . import semantic
-        source=self.source_status(c,pid)
-        return (semantic.architecture(c,pid,source,request) if action=='architecture'
-                else semantic.query(c,pid,source,action,request))
-
     def execute(self, token, project, action, request):
         roles = {'status':'reader','context':'reader','lookup':'reader','rules':'reader','proposals':'reviewer','proposal':'reviewer','history':'reader',
                  'submit':'contributor','review':'reviewer','enqueue':'contributor','add_rule':'contributor','jobs':'reader','audit':'admin','source_status':'reader','source_context':'reader'}
@@ -318,8 +301,6 @@ class SqlServer:
             if action.startswith('document_'):
                 from .documents import execute
                 return execute(self,c,pid,actor,action,request)
-            if action=='architecture':
-                return self.semantic_read(c,pid,action,request)
             if action=='gaps':
                 source=self.source_status(c,pid)
                 stats={
@@ -329,8 +310,11 @@ class SqlServer:
                     'dead_jobs':c.execute("SELECT COUNT_BIG(*) FROM kn.jobs WHERE project_id=? AND state='dead'",pid).fetchone()[0],
                     'dead_jobs_over_90_days':c.execute("SELECT COUNT_BIG(*) FROM kn.jobs WHERE project_id=? AND state='dead' AND finished_at<=DATEADD(day,-90,SYSUTCDATETIME())",pid).fetchone()[0]}
                 return {'ok':True,'result':'server-coverage-summary','source':source,'counts':stats,'partial':True,'absence_not_proven':True,'scope':'project-wide counts, not query-specific proof'}
-            if action in ('symbols','impact','tests'):
-                return self.semantic_read(c,pid,action,request)
+            if action in ('symbols','impact','tests','architecture'):
+                from . import semantic
+                source=self.source_status(c,pid)
+                return (semantic.architecture(c,pid,source,request) if action=='architecture'
+                        else semantic.query(c,pid,source,action,request))
             if action=='capabilities':
                 return {'ok':True,'backend':'mssql-server','schema':self.SCHEMA_VERSION,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
             if action == 'status':
@@ -393,12 +377,14 @@ class SqlServer:
                 identifier=bounded_text(request.get('id'),300)
                 limit=integer(request.get('limit',20),1,100)
                 before=integer(request.get('before',2**63-1),1,2**63-1)
-                rows=c.execute('SELECT TOP (?) r.revision,r.payload,r.digest,r.review_metadata,v.source_identity,v.source_revision FROM kn.revisions r LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision WHERE r.project_id=? AND r.id=? AND r.revision<? ORDER BY r.revision DESC',limit,pid,identifier,before).fetchall()
+                rows=c.execute('SELECT TOP (?) r.revision,r.payload,r.digest,r.review_key,s.review_id,r.lifecycle,r.successor,s.reason,s.source,v.source_identity,v.source_revision FROM kn.revisions r LEFT JOIN kn.review_details s ON s.project_id=r.project_id AND s.review_key=r.review_key LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision WHERE r.project_id=? AND r.id=? AND r.revision<? ORDER BY r.revision DESC',limit,pid,identifier,before).fetchall()
                 result=[]
-                for revision,payload,hashed,metadata,identity,source_revision in rows:
+                for revision,payload,hashed,key,rid,state,successor,reason,source,identity,source_revision in rows:
                     record=loads(payload)
                     require(digest(record)==hashed,'revision-integrity-failure')
-                    result.append({'revision':revision,'record':record,'review':loads(metadata) if metadata else None,'verification':{'identity':identity,'revision':source_revision.strip()} if identity and source_revision else None})
+                    require((key is None)==(rid is None) and (key is None or (reason is not None and source is not None and state is not None)),'revision-integrity-failure')
+                    metadata=None if key is None else dict(review_id=rid,lifecycle=state,successor=successor,reason=reason,source=loads(source))
+                    result.append({'revision':revision,'record':record,'review':metadata,'verification':{'identity':identity,'revision':source_revision.strip()} if identity and source_revision else None})
                 return {'ok':True,'partial':True,'freshness':'historical-only','items':result,'next_before':result[-1]['revision'] if len(result)==limit else None}
             if action == 'proposal':
                 identifier=bounded_text(request.get('id'),64)

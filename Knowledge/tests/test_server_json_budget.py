@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 from knowledge.shared import util
 from knowledge.shared.util import JsonBudget, canonical_json, digest
-from knowledge.server import engineering, semantic_storage
+from knowledge.server import engineering, semantic_storage, semantic_catalog
 from test_server_storage_v6 import graph
 
 class JsonBudgetTests(unittest.TestCase):
@@ -34,13 +34,20 @@ class JsonBudgetTests(unittest.TestCase):
             self.assertTrue(all('items' not in call.args[0] for call in encode.call_args_list))
         self.assertEqual(tracker.size,len(canonical_json(value).encode()))
 
-    def test_read_graph_parses_only_once(self):
+    def test_catalog_parses_header_and_summary_at_most_once(self):
+        from test_server_storage_v6 import scope
         meta,_,_,_=graph()
         encoder=semantic_storage.Encoder(meta['revision']);raw=encoder.encode(meta,'graph')
         reader=semantic_storage.Reader.from_mapping(meta['revision'],{i:(p,b,h) for p,(i,b,h) in encoder.files.items()})
-        with patch.object(semantic_storage,'Reader',return_value=reader),patch.object(semantic_storage,'loads',wraps=util.loads) as parse:
-            self.assertEqual(semantic_storage.read_graph(None,1,'scope',raw,digest(meta))[0],meta)
+        sid=scope(meta);full=digest(meta)
+        header,hh,summary,sh,m=semantic_catalog.parts(raw,sid,full)
+        row=(sid,meta['identity'],full,header,hh,sh,m,summary)
+        with patch.object(semantic_catalog,'Reader',return_value=reader),patch.object(semantic_catalog,'loads',wraps=util.loads) as parse:
+            self.assertEqual(semantic_catalog.decode(None,1,row,header_only=True)[1],util.loads(header))
             self.assertEqual(parse.call_count,1)
+            parse.reset_mock()
+            self.assertEqual(semantic_catalog.decode(None,1,row,header_only=False)[1],meta)
+            self.assertEqual(parse.call_count,2)
 
     def test_history_digests_and_wire_size(self):
         from unittest.mock import Mock

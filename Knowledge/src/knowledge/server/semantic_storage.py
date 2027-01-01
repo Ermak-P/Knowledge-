@@ -94,8 +94,8 @@ class Reader:
         return self.decode_values([(loads(raw),hashed) for raw,hashed in rows],kind)
 
     def decode_values(self, values, kind):
-        # The typed test store already has decoded fields; keep exactly the
-        # same batched proof reconstruction and public digest checks.
+        # Typed edges and split graph parts share proof reconstruction and
+        # public digest verification with JSON-backed nodes.
         values=tuple(values)
         ids=set()
         for value,_ in values:
@@ -116,9 +116,3 @@ class Reader:
 
     def decode(self, raw, hashed, kind):
         return self.decode_many([(raw,hashed)],kind)[0]
-
-
-def read_graph(c,pid,scope,raw,hashed):
-    value=loads(raw)
-    reader=Reader(c,pid,scope,value['revision'])
-    return reader.decode_values([(value,hashed)],'graph')[0],reader

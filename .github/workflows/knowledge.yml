@@ -97,8 +97,7 @@ jobs:
             -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
           echo "KNOWLEDGE_TEST_MSSQL_INIT=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeInitTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           echo "KNOWLEDGE_TEST_MSSQL_SCALE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeScaleTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
-          echo "KNOWLEDGE_TEST_MSSQL_PROTOTYPE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgePrototypeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
-          for pair in "GUARD:KnowledgeGuardTest" "COMPARE_V8:KnowledgeCompareV8Test" "COMPARE_COMPACT:KnowledgeCompareCompactTest"; do
+          for pair in "GUARD:KnowledgeGuardTest" "REFERENCE:KnowledgeReferenceTest" "V9:KnowledgeV9Test"; do
             key="${pair%%:*}"; name="${pair#*:}"
             echo "KNOWLEDGE_TEST_MSSQL_$key=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=$name;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           done
@@ -121,8 +120,7 @@ jobs:
               connection.execute('CREATE DATABASE KnowledgeTest')
               connection.execute('CREATE DATABASE KnowledgeInitTest')
               connection.execute('CREATE DATABASE KnowledgeScaleTest')
-              connection.execute('CREATE DATABASE KnowledgePrototypeTest')
-              for name in ('KnowledgeGuardTest','KnowledgeCompareV8Test','KnowledgeCompareCompactTest'):
+              for name in ('KnowledgeGuardTest','KnowledgeReferenceTest','KnowledgeV9Test'):
                   connection.execute('CREATE DATABASE '+name)
               connection.execute('CREATE TABLE KnowledgeGuardTest.dbo.GuardMarker(value int NOT NULL)')
               connection.execute('INSERT INTO KnowledgeGuardTest.dbo.GuardMarker VALUES(42)')
@@ -146,24 +144,21 @@ jobs:
       - name: Real SQL Server integration and multi-user load
         if: matrix.profile == 'full'
         run: python -m unittest discover -s tests -p "test_server*.py" -v
-      - name: J10-J18 isolated storage prototypes
-        if: matrix.profile == 'full'
-        timeout-minutes: 15
-        run: python tests/benchmark_mssql_storage_prototypes.py
-      - name: J22-J26 physical storage and concurrent publication
-        if: matrix.profile == 'full'
-        timeout-minutes: 18
-        env:
-          KNOWLEDGE_TEST_DEDICATED_SQL: '1'
-        run: python tests/benchmark_mssql_qualification.py
       - name: Million-record SQL Server benchmark and concurrent writers
         if: matrix.profile == 'full'
         timeout-minutes: 25
         run: python tests/benchmark_mssql_scale.py
-      - name: J27-J28-J31 targeted regression, history and parity
+      - name: Checkout historical comparison reference
         if: matrix.profile == 'focused'
-        timeout-minutes: 18
-        run: python tests/benchmark_mssql_focus.py
+        uses: actions/checkout@v4
+        with:
+          ref: 06cab3ef0fb5c6236a4c9e841d4c0c6cd33fc439
+          path: comparison-reference
+          persist-credentials: false
+      - name: Production v9 graph parity and concurrent Release reads
+        if: matrix.profile == 'focused'
+        timeout-minutes: 22
+        run: python tests/benchmark_mssql_v9.py --reference-src ../comparison-reference/Knowledge/src
       - name: Remove disposable database container
         if: always()
         run: docker stop knowledge-test-sql || true
