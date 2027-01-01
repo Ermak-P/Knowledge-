@@ -84,6 +84,7 @@ class NativeSqlTests(unittest.TestCase):
         e.update(source={**source,'reference':page['url']},description='invented quote',content_hash=receipt['content_hash'],location='normalized-text#L1')
         with self.assertRaisesRegex(KnowledgeError,'confluence-evidence-unverified'):self.submit(value,0)
         e['description']=page['content'].strip();i=self.submit(value,0);self.approve(i)
+        self.assertEqual(self.call('history',{'id':'document.rule'})['items'][0]['review']['source'],source)
         self.assertEqual(self.call('context',{'task':'shipping'})['claims'][0]['status'],'NEEDS_HUMAN_CONFIRMATION')
         self.call('document_register',{'page':{**page,'version':2,'content':'New shipping document.'}},self.reviewer)
         self.assertEqual(self.call('document_get',{'id':source['identity']})['content'],'New shipping document.')

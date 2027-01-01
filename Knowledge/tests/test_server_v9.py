@@ -132,7 +132,7 @@ class V9Sql(unittest.TestCase):
 
     def test_review_shared_once_public_history_and_ordinary_revision(self):
         batch=addition('v9-rule','Synthetic review rule','INFERRED')
-        batch['reason']='Причина 🚀 '*300
+        batch['reason']=('Причина 🚀 '*300).strip()
         submit=lambda b,g:self.db.execute(self.token,self.project,'batch_submit',{'batch':b,'expected_generation':g})['id']
         approve=lambda rid:self.db.execute(self.reviewer,self.project,'batch_review',{'id':rid,'decision':'approved'})
         rid=submit(batch,0);self.assertEqual(approve(rid)['generation'],1)
