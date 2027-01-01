@@ -118,7 +118,8 @@ def record_ref(project, commit, kind, authority, item):
 
 def source_ref(project,commit,item):
     return dict(project=project,commit=commit,kind='source',authority='lexical-source',
-                locator={k:item.get(k) for k in ('path','line','content_hash')})
+                locator={'path':item.get('path'),'line':item.get('line'),
+                         'content_hash':item['content_hash'].removeprefix('sha256:')})
 
 
 def observed_refs(case,result):

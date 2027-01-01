@@ -147,7 +147,7 @@ def verify_locators(dataset,adapter,roots):
                             and all(x not in ('','.','..') for x in path.split('/')),'quality-invalid-proof-path')
                     raw=subprocess.run(['git','-C',roots[project],'show',ref['commit']+':'+path],
                                        capture_output=True,timeout=30,check=True).stdout
-                    require(hashlib.sha256(raw).hexdigest()==item['content_hash'],'quality-stale-proof-content')
+                    require('sha256:'+hashlib.sha256(raw).hexdigest()==item['content_hash'],'quality-stale-proof-content')
         elif kind=='document':
             value=adapter.call(project,'document_get',{'id':loc['id'],'limit':1})
             item={'metadata':value.get('metadata'),'state':value.get('state')}

@@ -97,7 +97,7 @@ jobs:
             -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
           echo "KNOWLEDGE_TEST_MSSQL_INIT=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeInitTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           echo "KNOWLEDGE_TEST_MSSQL_SCALE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeScaleTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
-          for pair in "GUARD:KnowledgeGuardTest" "REFERENCE:KnowledgeReferenceTest" "V9:KnowledgeV9Test"; do
+          for pair in "GUARD:KnowledgeGuardTest" "REFERENCE:KnowledgeReferenceTest" "V9:KnowledgeV9Test" "QUALITY:KnowledgeQualityTest"; do
             key="${pair%%:*}"; name="${pair#*:}"
             echo "KNOWLEDGE_TEST_MSSQL_$key=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=$name;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           done
@@ -120,7 +120,7 @@ jobs:
               connection.execute('CREATE DATABASE KnowledgeTest')
               connection.execute('CREATE DATABASE KnowledgeInitTest')
               connection.execute('CREATE DATABASE KnowledgeScaleTest')
-              for name in ('KnowledgeGuardTest','KnowledgeReferenceTest','KnowledgeV9Test'):
+              for name in ('KnowledgeGuardTest','KnowledgeReferenceTest','KnowledgeV9Test','KnowledgeQualityTest'):
                   connection.execute('CREATE DATABASE '+name)
               connection.execute('CREATE TABLE KnowledgeGuardTest.dbo.GuardMarker(value int NOT NULL)')
               connection.execute('INSERT INTO KnowledgeGuardTest.dbo.GuardMarker VALUES(42)')
@@ -144,6 +144,17 @@ jobs:
       - name: Real SQL Server integration and multi-user load
         if: matrix.profile == 'full'
         run: python -m unittest discover -s tests -p "test_server*.py" -v
+      - name: Retrieval quality benchmark on real SQL Server (synthetic corpus)
+        if: matrix.profile == 'full'
+        timeout-minutes: 10
+        run: python tests/benchmark_retrieval_quality_mssql.py --server-build "${{ github.sha }}" --output "${{ runner.temp }}/retrieval-quality-mssql.json"
+      - name: Upload synthetic SQL retrieval quality report
+        if: matrix.profile == 'full'
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrieval-quality-mssql
+          path: ${{ runner.temp }}/retrieval-quality-mssql.json
+          if-no-files-found: error
       - name: Million-record SQL Server benchmark and concurrent writers
         if: matrix.profile == 'full'
         timeout-minutes: 25

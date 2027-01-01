@@ -98,6 +98,36 @@ class QualityTests(unittest.TestCase):
             ref['locator']['content_hash']='0'*64
             with self.assertRaises(KnowledgeError):verify_locators(dataset,None,{'p':tmp})
 
+    def test_sql_fixture_and_prefixed_source_hashes(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from server_fixtures import git
+        from benchmark_retrieval_quality_mssql import prepare_fixture
+        from benchmark_retrieval_quality import verify_locators
+        from retrieval_quality import source_ref, record_ref
+        from knowledge.shared.record_schema import validate_records
+        dataset, corpus=synthetic_fixture()
+        project='SyntheticAlpha'
+        records=corpus[project]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            config=prepare_fixture(root,project,records)
+            validate_records(records)
+            commit=git(root,'rev-parse',config['ref'])
+            proof=records['evidence'][0]
+            raw=(root/proof['source']).read_bytes()
+            self.assertEqual(proof['content_hash'],'sha256:'+hashlib.sha256(raw).hexdigest())
+            locator=source_ref(project,commit,{'path':proof['source'],'line':1,
+                                              'content_hash':proof['content_hash']})
+            self.assertEqual(locator['locator']['content_hash'],hashlib.sha256(raw).hexdigest())
+            class ExactLookup:
+                def call(self,project,action,request):
+                    return {'ok':True,'result':'found','lifecycle':'active','record':proof}
+            verified={'projects':{project:{'commit':commit}},'catalog':{
+                'source':locator,'proof':record_ref(project,commit,'evidence','active-evidence',proof)}}
+            verify_locators(verified,ExactLookup(),{project:tmp})
+
     def test_compare_disallows_incompatible_runs(self):
         with self.assertRaises(KnowledgeError):
             compare({'dataset_digest':'a'},{'dataset_digest':'b'})

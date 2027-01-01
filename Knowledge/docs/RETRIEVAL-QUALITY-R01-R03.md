@@ -227,3 +227,17 @@ source-refresh and bootstrap tests remain mandatory. Real MSSQL and Roslyn
 qualification and reviewed IPM/UMUH gold + fixed-model DSH measurements remain
 separate prerequisites before R04 onward; synthetic testing is not a
 substitute. No benchmark increases trust or rewrites canonical data.
+
+## Real SQL integration quality pilot
+
+The `Knowledge` CI workflow's full MSSQL profile now runs
+`tests/benchmark_retrieval_quality_mssql.py` against a separate, empty
+`KnowledgeQualityTest` database. It captures two invented Git projects,
+publishes independently seeded and source-reviewed claims, binds gold via exact
+lookups, and benchmarks the production SQL read pipeline (512 requests across
+1/5/10/20 workers). It uploads `retrieval-quality-mssql` with aggregate timings
+and opaque case metrics. It is intentionally labelled
+`synthetic-real-mssql-not-production`: this is real SQL execution but not a
+production IPM/UMUH dataset, Roslyn quality evaluation, or agent correctness
+measurement. The benchmark refuses to seed any nonempty or differently named
+database.
