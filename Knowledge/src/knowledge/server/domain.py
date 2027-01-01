@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 from knowledge.shared.record_schema import empty, shape, validate_records
 from knowledge.shared.util import canonical_json,JsonBudget, digest, require, fit_read_response
 from knowledge.shared.trust import effective_claim
+from . import retrieval_diagnostics as rd
 
 ROLES = {'reader': 0, 'contributor': 1, 'reviewer': 2, 'admin': 3}
 
@@ -143,9 +144,22 @@ def context(records, request, generation, source=None, verified_ids=(), candidat
     words = set(re.findall(r'\w+',task.casefold()))
     evidence = {r['id']: r for r in records['evidence']}
     scored = []
+    observed=rd.active.get()
+    raw_status={r['id']:r['status'] for r in records['claims']} if observed is not None else {}
+    if observed is not None:
+        rd.count('materialized_claims',len(records['claims']))
+        if not source or source.get('state')!='captured':rd.count('source_unavailable')
+        if candidate_limit:rd.count('candidate_cap_reached')
+        rd.private_record('source',source)
+        if observed.private:observed.verified_ids=set(verified_ids)
     for raw in records['claims']:
         claim = effective_claim(raw, evidence)
-        if (claim['status'] != 'CONFIRMED' or claim['id'] not in verified_ids) and request.get('include_unconfirmed',True) is not True:
+        confirmed=claim['status']=='CONFIRMED' and claim['id'] in verified_ids
+        if observed is not None:
+            rd.count('missing_proof',sum(i not in evidence for i in claim['evidence']))
+            rd.count('inactive_proof',sum(i in evidence and evidence[i].get('status')!='active' for i in claim['evidence']))
+        if not confirmed and request.get('include_unconfirmed',True) is not True:
+            if observed is not None:rd.count('authority_filtered')
             continue
         score = len(words & set(re.findall(r'\w+',claim['statement'].casefold())))
         score+=128*any(isinstance(evidence[i]['source'],str) and evidence[i]['source'] in paths for i in claim['evidence'] if i in evidence)
@@ -163,17 +177,36 @@ def context(records, request, generation, source=None, verified_ids=(), candidat
     if verified_ids:
         result['diagnostics']['verification_scope']='reviewed-against-captured-git-revision'
         result['diagnostics']['freshness']='captured-revision-only'
+    ranked=sorted(scored,key=lambda v: (-v[0],v[1]))
+    if observed is not None:
+        rd.count('ranked_claims',len(ranked))
+        if not ranked:rd.count('no_ranked_claim')
+        if observed.private:
+            rd.private_record('ranked',[{
+                'claim':claim if claim['id'] in verified_ids and claim['status']=='CONFIRMED' else dict(claim,status='NEEDS_HUMAN_CONFIRMATION',last_verified=None),
+                'evidence':[evidence[i] for i in claim['evidence'] if i in evidence]
+            } for _,_,claim in ranked])
     seen = set()
     tracker=JsonBudget(result,max_bytes)
-    for _, _, claim in sorted(scored, key=lambda v: (-v[0], v[1])):
+    for position,(_, _, claim) in enumerate(ranked):
         if len(result['claims'])>=max_items:
+            if observed is not None:rd.count('item_limit',len(ranked)-position)
             break
         # Do not present historical or model-proposed content as confirmed.
         item = claim if claim['id'] in verified_ids and claim['status']=='CONFIRMED' else dict(claim, status='NEEDS_HUMAN_CONFIRMATION', last_verified=None)
         proofs = [evidence[i] for i in claim['evidence'] if i in evidence and i not in seen]
         if not tracker.extend({'claims':[item],'evidence':proofs}):
+            if observed is not None:rd.count('byte_limit')
             continue
+        if observed is not None and item['status']!=raw_status.get(claim['id'],claim['status']):
+            rd.count('authority_downgrade')
         seen.update(e['id'] for e in proofs)
     if not result['claims']:
         result['result'] = 'no-match'
-    return fit_read_response(delta(result,request,source,max_bytes), max_bytes)
+    delivered=fit_read_response(delta(result,request,source,max_bytes),max_bytes)
+    if observed is not None:
+        rd.count('selected_claims',len(result['claims']))
+        rd.count('selected_evidence',len(result['evidence']))
+        rd.count('delta_reused',len(delivered.get('context_delivery',{}).get('unchanged',[])))
+        if not delivered.get('ok'):rd.count('response_budget_exceeded')
+    return delivered

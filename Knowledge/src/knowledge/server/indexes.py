@@ -7,6 +7,7 @@ import re
 from knowledge.shared.util import canonical_json, digest, loads, require
 from knowledge.shared.record_schema import empty
 from .domain import links, merged_records, bounded_text, integer
+from . import retrieval_diagnostics as rd
 
 BATCH=100
 MAX_TERMS=128
@@ -125,12 +126,30 @@ def record_subset(c,pid,ids,*,active=False):
     return records,states,revs
 
 
-def context_subset(c,pid,task,include_unconfirmed,source=None,paths=()):
+def context_subset(c,pid,task,include_unconfirmed,source=None,paths=(),*,diagnose=False):
     ids=claim_candidates(c,pid,task,include_unconfirmed,source,paths)
     records,_,_=record_subset(c,pid,ids,active=True)
     evidence_ids={e for claim in records['claims'] for e in claim['evidence']}
     evidence,_,_=record_subset(c,pid,evidence_ids,active=True)
     records['evidence']=evidence['evidence']
+    observed=rd.active.get()
+    if observed is not None:
+        rd.count('sql_candidates',len(ids))
+        if not ids:rd.count('no_sql_candidate')
+        if not include_unconfirmed:rd.count('sql_authority_filter_active')
+        if not include_unconfirmed and (not source or source.get('state')!='captured'):
+            rd.count('sql_authority_scope_unavailable')
+        elif diagnose and not include_unconfirmed and not ids:
+            # One bounded, explicitly requested probe. Never return advisory
+            # IDs to the client or alter the selected candidate set.
+            rd.count('sql_authority_probe')
+            if claim_candidates(c,pid,task,True,source,paths):
+                rd.count('sql_authority_probe_match')
+        if observed.private:
+            claims={r['id']:r for r in records['claims']}
+            proofs={r['id']:r for r in records['evidence']}
+            rd.private_record('candidates',[{'claim':claims[i],'evidence':[proofs[e] for e in claims[i]['evidence'] if e in proofs]}
+                                           for i in ids if i in claims])
     return records,len(ids)==CANDIDATE_LIMIT
 
 

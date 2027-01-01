@@ -53,6 +53,15 @@
           "default": null,
           "title": "Known"
         },
+        "expected_source_revision": {
+          "type": "string",
+          "description": "Optional expected Git commit (40 lowercase hex chars); diagnostic comparison only, not a source authority override."
+        },
+        "retrieval_diagnostics": {
+          "default": false,
+          "type": "boolean",
+          "description": "Optional observed retrieval-stage counts; no proof of completeness. Omitted if the response budget is full."
+        },
         "use_dictionary": {
           "default": false,
           "title": "Use Dictionary",

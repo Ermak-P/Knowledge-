@@ -143,6 +143,10 @@ See [historical storage qualification](docs/SQL-STORAGE-QUALIFICATION.md) for th
   Fresh initialization is the only supported installation path. Existing
   schema versions are refused, not upgraded.
 
+## Retrieval quality
+
+See [R01–R03 retrieval quality](docs/RETRIEVAL-QUALITY-R01-R03.md) for read-only baseline/eval tooling and optional context diagnostics. The runner does not change SQL schema, ranking or source authority.
+
 ## Verification
 
 - Server tests: `python -m unittest discover -s tests -p "test_server*.py" -v`.

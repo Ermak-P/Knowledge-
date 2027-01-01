@@ -190,3 +190,23 @@ test('initialization failure and cancellation cannot produce successful readines
     await assert.rejects(initializeProject(options,'p',undefined,()=>bound,async()=>response(pending),async()=>{bound=false;}),/workspace or credentials changed/);
   }finally{delete process.env[tokenEnv];delete process.env[initTokenEnv];}
 });
+
+test('retrieval diagnostics are optional and preserve the bounded RPC response',async()=>{
+  const tokenEnv='KNOWLEDGE_RETRIEVAL_TEST_TOKEN';
+  process.env[tokenEnv]='private-test';
+  try{
+    const options=serverSettings({serverUrl:'http://localhost:8765',serverProjects:{[process.cwd()]:'p'},serverTokenEnv:tokenEnv});
+    const {default:catalog}=await import('../read-tools.json',{with:{type:'json'}});
+    const properties=catalog.find(t=>t.name==='knowledge_context').inputSchema.properties;
+    assert.equal(properties.retrieval_diagnostics.default,false);
+    assert.equal(properties.expected_source_revision.type,'string');
+    const req={task:'synthetic',retrieval_diagnostics:true,expected_source_revision:'a'.repeat(40)};
+    const reply={ok:true,partial:true,claims:[],evidence:[],retrieval_diagnostics:{
+      scope:'observed-retrieval-stages',counts:{no_sql_candidate:1},absence_not_proven:true}};
+    const actual=await serverRpc(options,'p','context',req,undefined,async(_url,params)=>{
+      assert.deepEqual(JSON.parse(params.body).request,req);
+      return new Response(JSON.stringify(reply));
+    });
+    assert.deepEqual(actual,reply);
+  }finally{delete process.env[tokenEnv];}
+});

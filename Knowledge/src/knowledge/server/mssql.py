@@ -1,5 +1,6 @@
 """SQL Server storage. A project row is the publication serialization fence."""
 import hashlib
+import re
 import secrets
 import uuid
 import threading
@@ -12,6 +13,8 @@ from knowledge.shared.record_schema import empty, validate_records
 from knowledge.shared.operations import reject_secrets
 from .domain import ROLES, bounded_text, integer, proposal_records, links, context, verified_patch
 from .source_storage import file_rows, file_entry, publish_files
+from . import retrieval_diagnostics as rd
+from knowledge.shared import read_metrics
 from .indexes import (insert_rows, update_claim_indexes,
                       affected_records, context_subset, source_matches, chunks, placeholders, record_subset, update_evidence_paths)
 
@@ -38,6 +41,7 @@ class SqlServer:
             db.autocommit = True
             db.timeout = 30
             cursor = db.cursor()
+            if read_metrics.active.get() is not None:cursor=read_metrics.TimedCursor(cursor)
             cursor.execute('SET IMPLICIT_TRANSACTIONS OFF; IF @@TRANCOUNT>0 ROLLBACK TRANSACTION; SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 5000; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF; SET TRANSACTION ISOLATION LEVEL '+('SNAPSHOT' if snapshot else 'READ COMMITTED')+';')
             db.autocommit = False
             yield cursor
@@ -263,6 +267,51 @@ class SqlServer:
             verified.update(i for i, in rows)
         return verified
 
+    def _read_context(self,c,pid,request,generation):
+        value=request.get('task')
+        task=bounded_text(value.strip() if isinstance(value,str) else value,10000,multiline=True)
+        source=self.source_status(c,pid)
+        expected=request.get('expected_source_revision')
+        if expected is not None:
+            require(isinstance(expected,str) and re.fullmatch('[a-f0-9]{40}',expected),'invalid-expected-source-revision')
+            if source.get('state')=='captured' and source.get('revision')!=expected:
+                rd.count('source_revision_mismatch')
+        from .domain import source_hints
+        aliases=[]
+        if request.get('use_dictionary') is True:
+            from .engineering import expand
+            aliases=expand(self,c,pid,task,source)
+            task=(task+' '+' '.join(a['canonical'] for a in aliases))[:10000].strip()
+            request={**request,'task':task,'use_dictionary':False}
+        records,truncated=context_subset(c,pid,task,request.get('include_unconfirmed',True) is True,source,source_hints(request),diagnose=request.get('retrieval_diagnostics',False))
+        result=context(records,request,generation,source,self.verified_ids(c,pid,records,source),truncated)
+        budget=integer(request.get('max_bytes',16000),1024,65536)
+        if aliases:
+            candidate={**result,'dictionary_aliases':aliases}
+            if len(canonical_json(candidate).encode())<=budget:result=candidate
+        # A freshly initialized workspace has derived evidence before
+        # any human-reviewed claims. Return bounded lexical observations
+        # as a separate, explicitly unverified result, not claim records.
+        if (result.get('result')=='no-match' and source.get('state')=='captured'
+                and request.get('include_unconfirmed',True) is True):
+            candidate={**result,'result':'source-match','source_observations':[],
+                       'source_authority':'captured-git-lexical-only'}
+            tracker=JsonBudget(candidate,budget)
+            matches=source_matches(c,pid,task,integer(request.get('max_items',10),1,50))
+            rd.count('fallback_candidates',len(matches))
+            rd.private_record('fallback',matches)
+            for item in matches:
+                if not tracker.append('source_observations',item):rd.count('fallback_byte_limit')
+            if candidate['source_observations']:result=candidate
+        elif rd.active.get() is not None and result.get('claims'):
+            rd.count('fallback_skipped_claim_match')
+        result=fit_read_response(result,budget)
+        if rd.active.get() is not None:
+            rd.count('delivered_claims',len(result.get('claims',[])))
+            rd.count('delivered_evidence',len(result.get('evidence',[])))
+            rd.count('delivered_source_observations',len(result.get('source_observations',[])))
+        return rd.attach(result,rd.active.get(),budget) if request.get('retrieval_diagnostics',False) else result
+
     def execute(self, token, project, action, request):
         roles = {'status':'reader','context':'reader','lookup':'reader','rules':'reader','proposals':'reviewer','proposal':'reviewer','history':'reader',
                  'submit':'contributor','review':'reviewer','enqueue':'contributor','add_rule':'contributor','jobs':'reader','audit':'admin','source_status':'reader','source_context':'reader'}
@@ -329,34 +378,10 @@ class SqlServer:
                 matches=source_matches(c,pid,task,limit)
                 return {'ok':True,'partial':True,'mode':'lexical-only','observations':matches,'source':self.source_status(c,pid)}
             if action == 'context':
-                value=request.get('task')
-                task=bounded_text(value.strip() if isinstance(value,str) else value,10000,multiline=True)
-                source=self.source_status(c,pid)
-                from .domain import source_hints
-                aliases=[]
-                if request.get('use_dictionary') is True:
-                    from .engineering import expand
-                    aliases=expand(self,c,pid,task,source)
-                    task=(task+' '+' '.join(a['canonical'] for a in aliases))[:10000].strip()
-                    request={**request,'task':task,'use_dictionary':False}
-                records,truncated=context_subset(c,pid,task,request.get('include_unconfirmed',True) is True,source,source_hints(request))
-                result=context(records,request,generation,source,self.verified_ids(c,pid,records,source),truncated)
-                budget=integer(request.get('max_bytes',16000),1024,65536)
-                if aliases:
-                    candidate={**result,'dictionary_aliases':aliases}
-                    if len(canonical_json(candidate).encode())<=budget:result=candidate
-                # A freshly initialized workspace has derived evidence before
-                # any human-reviewed claims. Return bounded lexical observations
-                # as a separate, explicitly unverified result, not claim records.
-                if (result.get('result')=='no-match' and source.get('state')=='captured'
-                        and request.get('include_unconfirmed',True) is True):
-                    candidate={**result,'result':'source-match','source_observations':[],
-                               'source_authority':'captured-git-lexical-only'}
-                    tracker=JsonBudget(candidate,budget)
-                    for item in source_matches(c,pid,task,integer(request.get('max_items',10),1,50)):
-                        tracker.append('source_observations',item)
-                    if candidate['source_observations']:result=candidate
-                return fit_read_response(result,budget)
+                enabled=request.get('retrieval_diagnostics',False)
+                require(type(enabled) is bool,'invalid-retrieval-diagnostics')
+                with rd.requested(enabled):
+                    return self._read_context(c,pid,request,generation)
             if action == 'lookup':
                 identifier = bounded_text(request.get('id'),300)
                 kind = request.get('kind')

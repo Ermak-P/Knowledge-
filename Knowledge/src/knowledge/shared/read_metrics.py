@@ -28,3 +28,20 @@ def measured(name):
             with span(name):return fn(*args,**kwargs)
         return call
     return decorate
+
+
+class TimedCursor:
+    """Opt-in ODBC execute timings; exclude result iteration, not SQL CPU."""
+    def __init__(self, cursor):
+        self.cursor = cursor
+
+    def execute(self, *args, **kwargs):
+        with span('sql_execute'):
+            self.cursor.execute(*args, **kwargs)
+        return self
+
+    def __iter__(self):
+        return iter(self.cursor)
+
+    def __getattr__(self, name):
+        return getattr(self.cursor, name)
