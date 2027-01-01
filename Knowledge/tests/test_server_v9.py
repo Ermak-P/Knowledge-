@@ -130,6 +130,27 @@ class V9Sql(unittest.TestCase):
             c.execute('UPDATE kn.semantic_edges SET digest=? WHERE project_id=? AND scope=? AND ordinal=0',bytes(32),self.pid,sid)
             with self.assertRaisesRegex(KnowledgeError,'semantic-index-integrity-failure'):query(c)
 
+    def test_snapshot_reader_sees_only_committed_graph_and_scoped_ids(self):
+        self.db.enable_snapshot_reads()
+        original=graph();meta=original[0]
+        changed=({**meta,'authority':'different-authority'},*original[1:])
+        token=self.db.provision('other-'+uuid.uuid4().hex,'other-'+uuid.uuid4().hex,'other-'+uuid.uuid4().hex,'admin')
+        with self.db.transaction() as c:
+            other=c.execute('SELECT project_id FROM kn.memberships m JOIN kn.tokens t ON t.principal_id=m.principal_id WHERE t.digest=?',self.db.token_digest(token)).fetchone()[0]
+            semantic.publish(c,self.pid,original)
+            semantic.publish(c,other,changed)
+        source={'state':'captured','identity':meta['identity']}
+        def read(pid):
+            with self.db.transaction(snapshot=True) as c:
+                return semantic.query(c,pid,source,'symbols',{'query':'A'})
+        before=read(self.pid);foreign=read(other)
+        self.assertNotEqual(before['authority'],foreign['authority'])
+        with self.db.transaction() as c:
+            semantic.publish(c,self.pid,changed)
+            self.assertEqual(read(self.pid),before)
+            self.assertEqual(read(other),foreign)
+        self.assertEqual(read(self.pid),foreign)
+
     def test_review_shared_once_public_history_and_ordinary_revision(self):
         batch=addition('v9-rule','Synthetic review rule','INFERRED')
         batch['reason']=('Причина 🚀 '*300).strip()

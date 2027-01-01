@@ -179,7 +179,7 @@ class BootstrapSql(unittest.TestCase):
             with db.transaction() as c:
                 self.assertEqual(c.execute('SELECT COUNT(*) FROM kn.projects').fetchone()[0],2)
                 self.assertEqual(c.execute('SELECT COUNT(*) FROM kn.tokens').fetchone()[0],1)
-                self.assertEqual(c.execute("SELECT COUNT(*) FROM sys.tables WHERE schema_id=SCHEMA_ID('kn')").fetchone()[0],46)
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM sys.tables WHERE schema_id=SCHEMA_ID('kn')").fetchone()[0],49)
                 self.assertEqual(c.execute("SELECT COUNT(*) FROM sys.views WHERE schema_id=SCHEMA_ID('kn')").fetchone()[0],3)
             configs['foreign']={**config,'bootstrap':{'organization':'init-org','principal':'other'}}
             with self.assertRaisesRegex(KnowledgeError,'bootstrap-member-token-owner-mismatch'):
