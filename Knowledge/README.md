@@ -147,6 +147,8 @@ See [historical storage qualification](docs/SQL-STORAGE-QUALIFICATION.md) for th
 
 See [R01–R03 retrieval quality](docs/RETRIEVAL-QUALITY-R01-R03.md) for read-only baseline/eval tooling and optional context diagnostics. The runner does not change SQL schema, ranking or source authority.
 
+See [R04/R05/R08/R10 synthetic experiments](docs/RETRIEVAL-EXPERIMENTS-R04-R05-R08-R10.md) for isolated identifier, weighting and packing alternatives. They run only in test tooling, never in the enabled server ranker.
+
 ## Verification
 
 - Server tests: `python -m unittest discover -s tests -p "test_server*.py" -v`.

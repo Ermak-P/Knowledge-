@@ -155,6 +155,17 @@ jobs:
           name: retrieval-quality-mssql
           path: ${{ runner.temp }}/retrieval-quality-mssql.json
           if-no-files-found: error
+      - name: Experimental R04 R05 R08 retrieval quality and SQL score parity
+        if: matrix.profile == 'full'
+        timeout-minutes: 10
+        run: python tests/benchmark_retrieval_experiments.py --sql-check --output "${{ runner.temp }}/retrieval-experiments.json"
+      - name: Upload synthetic retrieval experiments
+        if: matrix.profile == 'full'
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrieval-experiments
+          path: ${{ runner.temp }}/retrieval-experiments.json
+          if-no-files-found: error
       - name: Million-record SQL Server benchmark and concurrent writers
         if: matrix.profile == 'full'
         timeout-minutes: 25
